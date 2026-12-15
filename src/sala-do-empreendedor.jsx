@@ -29,7 +29,7 @@ const SELO_DIAMANTE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAY
 
 
 /* ------------------------------------------------------------------ */
-/*  DADOS — 37 cursos da Loja Sebrae                                   */
+/*  DADOS — lista fixa de cursos da Loja Sebrae (base do site)          */
 /* ------------------------------------------------------------------ */
 
 const CATEGORIES = [
@@ -63,7 +63,7 @@ const CATEGORIES = [
   },
 ];
 
-const COURSES = [
+const STATIC_COURSES = [
   // Marketing e Vendas
   {
     id: 1,
@@ -369,10 +369,67 @@ const CATEGORY_ICON = CATEGORIES.reduce((acc, c) => {
   return acc;
 }, {});
 
-const CATEGORY_COUNT = COURSES.reduce((acc, c) => {
-  acc[c.category] = (acc[c.category] || 0) + 1;
-  return acc;
-}, {});
+function countByCategory(courses) {
+  return courses.reduce((acc, c) => {
+    acc[c.category] = (acc[c.category] || 0) + 1;
+    return acc;
+  }, {});
+}
+
+/* ------------------------------------------------------------------ */
+/*  SINCRONIZAÇÃO COM A LOJA SEBRAE                                    */
+/*  A função /api/courses lê a página da Loja Sebrae (1x por dia). Os  */
+/*  cursos que ela traz entram na frente da lista fixa; os que já      */
+/*  existiam continuam. Se a função falhar, nada muda.                 */
+/* ------------------------------------------------------------------ */
+
+const SYNC_CATEGORIES = ["marketing", "financas"];
+const CATEGORY_ORDER = CATEGORIES.map((c) => c.id);
+
+const normalizeUrl = (u) =>
+  String(u || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "");
+
+function mergeCourses(staticCourses, liveCourses) {
+  const staticByUrl = new Map(staticCourses.map((c) => [normalizeUrl(c.url), c]));
+  const liveByCategory = {};
+  const seen = new Set();
+
+  liveCourses.forEach((c) => {
+    if (!c || !c.title || !SYNC_CATEGORIES.includes(c.category)) return;
+    if (!/^https:\/\/pe\.loja\.sebrae\.com\.br\//.test(c.url || "")) return;
+    const key = normalizeUrl(c.url);
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    const fixed = staticByUrl.get(key);
+    if (!liveByCategory[c.category]) liveByCategory[c.category] = [];
+    liveByCategory[c.category].push({
+      id: fixed ? fixed.id : `sync-${key.split("/").pop()}`,
+      title: String(c.title).slice(0, 140),
+      category: c.category,
+      url: c.url,
+      description:
+        (fixed && fixed.description) ||
+        `${c.free ? "Capacitação gratuita" : "Capacitação"} da Loja Sebrae na área de ${CATEGORY_LABEL[c.category]}.`,
+      modality: c.modality ? String(c.modality).slice(0, 30) : undefined,
+      duration: c.duration ? String(c.duration).slice(0, 12) : undefined,
+      free: !!c.free,
+    });
+  });
+
+  const result = [];
+  CATEGORY_ORDER.forEach((cat) => {
+    (liveByCategory[cat] || []).forEach((c) => result.push(c));
+    staticCourses
+      .filter((c) => c.category === cat && !seen.has(normalizeUrl(c.url)))
+      .forEach((c) => result.push(c));
+  });
+  return result;
+}
 
 /* ------------------------------------------------------------------ */
 /*  ANIMAÇÕES DE ENTRADA (respeita prefers-reduced-motion)             */
@@ -595,7 +652,7 @@ function Hero({ query, onQueryChange, onSubmit, total }) {
   });
 
   const stickers = [
-    { label: "37 CURSOS", icon: BookOpen },
+    { label: `${total} CURSOS`, icon: BookOpen },
     { label: "CAPACITAÇÃO", icon: GraduationCap },
     { label: "EMPREENDEDORISMO", icon: Rocket },
     { label: "GESTÃO", icon: Wallet },
@@ -709,9 +766,8 @@ function Hero({ query, onQueryChange, onSubmit, total }) {
   );
 }
 
-function CategoryCard({ category, active, onSelect, index }) {
+function CategoryCard({ category, active, onSelect, index, count = 0 }) {
   const Icon = category.icon;
-  const count = CATEGORY_COUNT[category.id] || 0;
   return (
     <Reveal delay={index * 80}>
       <button
@@ -756,7 +812,8 @@ function CategoryCard({ category, active, onSelect, index }) {
   );
 }
 
-function Categories({ activeCategory, onSelect }) {
+function Categories({ activeCategory, onSelect, courses }) {
+  const counts = useMemo(() => countByCategory(courses), [courses]);
   return (
     <section id="categorias" className="mx-auto max-w-[1200px] px-6 py-16">
       <h2 className="mb-10 font-figtree text-[28px] font-800 tracking-[-0.01em] text-[#0B3658] sm:text-[32px]">
@@ -768,6 +825,7 @@ function Categories({ activeCategory, onSelect }) {
             key={c.id}
             category={c}
             index={index}
+            count={counts[c.id] || 0}
             active={activeCategory === c.id}
             onSelect={onSelect}
           />
@@ -804,6 +862,12 @@ function FilterChips({ activeCategory, onSelect }) {
 
 function CourseCard({ course, index = 0 }) {
   const Icon = CATEGORY_ICON[course.category] || BookOpen;
+  const metaParts = [
+    course.modality || "Curso online",
+    course.duration,
+    course.free ? "Gratuito" : null,
+  ].filter(Boolean);
+  if (metaParts.length === 1) metaParts.push("Loja Sebrae");
   return (
     <Reveal delay={(index % 3) * 90}>
       <a
@@ -836,8 +900,8 @@ function CourseCard({ course, index = 0 }) {
         </p>
 
         <div className="mb-4 flex items-center gap-1.5 border-t border-[#F0F6FB] pt-4 font-figtree text-[12px] font-600 text-[#688dac]">
-          <Monitor size={13} className="text-[#4E9AD9]" />
-          Curso online · Loja Sebrae
+          <Monitor size={13} className="shrink-0 text-[#4E9AD9]" />
+          {metaParts.join(" · ")}
         </div>
 
         <span className="flex items-center justify-center gap-2 rounded-[14px] bg-[#0066CC] px-5 py-3 font-figtree text-[14px] font-700 text-white transition-all duration-200 group-hover:-translate-y-0.5 group-hover:bg-[#0D6EFD] group-hover:shadow-[0_8px_20px_rgba(0,102,204,0.25)]">
@@ -849,9 +913,9 @@ function CourseCard({ course, index = 0 }) {
   );
 }
 
-function Courses({ activeCategory, onSelectCategory, query, onQueryChange }) {
+function Courses({ activeCategory, onSelectCategory, query, onQueryChange, courses }) {
   const filtered = useMemo(() => {
-    return COURSES.filter((course) => {
+    return courses.filter((course) => {
       const matchCategory =
         activeCategory === "todos" || course.category === activeCategory;
       const matchQuery =
@@ -859,7 +923,7 @@ function Courses({ activeCategory, onSelectCategory, query, onQueryChange }) {
         course.title.toLowerCase().includes(query.trim().toLowerCase());
       return matchCategory && matchQuery;
     });
-  }, [activeCategory, query]);
+  }, [courses, activeCategory, query]);
 
   return (
     <section id="cursos" className="mx-auto max-w-[1200px] px-6 py-16">
@@ -983,9 +1047,9 @@ function LightRays({ color = "rgba(255,255,255,0.35)", opacity = 1 }) {
   );
 }
 
-function StatBanner({ onExplore }) {
+function StatBanner({ onExplore, total }) {
   const stats = [
-    { number: "37", label: "CURSOS DISPONÍVEIS", icon: BookOpen },
+    { number: String(total), label: "CURSOS DISPONÍVEIS", icon: BookOpen },
     { number: "4", label: "TRILHAS DE APRENDIZAGEM", icon: Compass },
     { number: "100%", label: "ACESSO DIRETO À LOJA SEBRAE", icon: Award },
   ];
@@ -1267,7 +1331,7 @@ function linkify(text) {
   });
 }
 
-function ChatWidget() {
+function ChatWidget({ courses }) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([
     {
@@ -1291,10 +1355,13 @@ function ChatWidget() {
 
   const coursesContext = useMemo(
     () =>
-      COURSES.map(
-        (c) => `- ${c.title} [${CATEGORY_LABEL[c.category]}] — ${c.url}`
-      ).join("\n"),
-    []
+      courses
+        .map(
+          (c) =>
+            `- ${c.title} [${CATEGORY_LABEL[c.category]}]${c.duration ? ` (${c.duration})` : ""} — ${c.url}`
+        )
+        .join("\n"),
+    [courses]
   );
 
   const systemPrompt = useMemo(
@@ -1313,9 +1380,9 @@ Regras importantes:
 - Mantenha as respostas curtas (idealmente até 120 palavras), como uma conversa de chat.
 - Depois de ajudar a pessoa (recomendar cursos ou tirar uma dúvida), você pode, no máximo uma vez por conversa, perguntar de forma natural e não insistente se ela gostaria de registrar esse atendimento, pedindo o CNPJ da empresa. Nunca peça outros dados pessoais. Se a pessoa não quiser ou ignorar, não insista de novo.
 
-Lista completa dos 37 cursos disponíveis (título, categoria e link):
+Lista completa dos ${courses.length} cursos disponíveis (título, categoria, duração quando conhecida e link):
 ${coursesContext}`,
-    [coursesContext]
+    [coursesContext, courses.length]
   );
 
   const handleSend = async () => {
@@ -1559,6 +1626,28 @@ ${coursesContext}`,
 export default function SalaDoEmpreendedor() {
   const [activeCategory, setActiveCategory] = useState("todos");
   const [searchQuery, setSearchQuery] = useState("");
+  const [courses, setCourses] = useState(STATIC_COURSES);
+
+  // Busca a lista atualizada na Loja Sebrae (via /api/courses). Se falhar
+  // por qualquer motivo, o site simplesmente continua com a lista fixa.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/courses");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !data || !Array.isArray(data.courses) || data.courses.length === 0) return;
+        const merged = mergeCourses(STATIC_COURSES, data.courses);
+        if (merged.length > 0) setCourses(merged);
+      } catch (e) {
+        /* mantém a lista fixa */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const scrollTo = (id) => {
     const el = document.getElementById(id === "topo" ? "topo" : id);
@@ -1625,12 +1714,13 @@ export default function SalaDoEmpreendedor() {
         query={searchQuery}
         onQueryChange={setSearchQuery}
         onSubmit={handleHeroSubmit}
-        total={COURSES.length}
+        total={courses.length}
       />
 
-      <Categories activeCategory={activeCategory} onSelect={handleCategorySelect} />
+      <Categories activeCategory={activeCategory} onSelect={handleCategorySelect} courses={courses} />
 
       <Courses
+        courses={courses}
         activeCategory={activeCategory}
         onSelectCategory={setActiveCategory}
         query={searchQuery}
@@ -1639,13 +1729,13 @@ export default function SalaDoEmpreendedor() {
 
       <LearningPaths onSelectCategory={handleCategorySelect} />
 
-      <StatBanner onExplore={handleExplore} />
+      <StatBanner onExplore={handleExplore} total={courses.length} />
 
       <DarkCTA />
 
       <Footer onSelectCategory={handleCategorySelect} onNav={scrollTo} />
 
-      <ChatWidget />
+      <ChatWidget courses={courses} />
     </div>
   );
 }
